@@ -4,6 +4,7 @@ import AuthScreen from "./components/AuthScreen";
 import HomeView from "./components/HomeView";
 import StackBuilder from "./components/StackBuilder";
 import BlogView from "./components/BlogView";
+import ErrorBoundary from "./components/ErrorBoundary";
 import { supabase } from "./lib/supabase";
 import * as vault from "./lib/vault";
 
@@ -1368,7 +1369,11 @@ function Dashboard({ onLogout }) {
             )}
           </div>
         )}
-        {view === "blog" && <BlogView />}
+        {view === "blog" && (
+          <ErrorBoundary>
+            <BlogView />
+          </ErrorBoundary>
+        )}
         {view === "calc" && <CalcView />}
       </div>
     </div>

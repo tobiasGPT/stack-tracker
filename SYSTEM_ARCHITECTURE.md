@@ -8,6 +8,62 @@ Stack Tracker is a personal peptide/stack logging app with an **autonomous weekl
 blog agent** bolted on. The two systems share one Supabase database but are
 otherwise independent — one is a frontend, the other is a cron job.
 
+## Component diagram (mermaid)
+
+```mermaid
+flowchart LR
+    User([Tobias]) --> ST[stack-tracker<br/>React + Vite PWA]
+    ST -->|anon key<br/>read only| SB[(Supabase<br/>Postgres)]
+    ST -->|localStorage| LS[(Cache / Read State /<br/>Bookmarks)]
+
+    subgraph Supabase
+        SB --> BP[blog_posts<br/>public]
+        SB --> AR[agent_runs<br/>public]
+        SB --> PN[pins / symptoms /<br/>bloodwork / etc<br/>encrypted]
+        SBST[(Storage)] --> FD[feeds/peptide-blog.xml<br/>public RSS]
+    end
+
+    RW[Railway cron<br/>0 4 * * 1 UTC] --> PBA
+    PBA[peptide-blog-agent<br/>python main.py] -->|service_role<br/>bypass RLS| BP
+    PBA -->|service_role| AR
+    PBA -->|service_role| FD
+    PBA -->|efetch / esearch| PM[(PubMed<br/>E-utilities)]
+    PBA -->|sonnet-4-6| CL[(Claude API)]
+
+    Reader([RSS reader]) -.subscribes.-> FD
+```
+
+## Data-flow sequence (Monday 08:00 UAE)
+
+```mermaid
+sequenceDiagram
+    participant Cron as Railway Cron
+    participant Agent as peptide-blog-agent
+    participant SB as Supabase
+    participant PM as PubMed
+    participant CL as Claude API
+    participant Store as Supabase Storage
+
+    Cron->>Agent: fire (0 4 * * 1 UTC)
+    Agent->>SB: GET blog_posts.sources
+    SB-->>Agent: covered PMIDs set
+    loop 7 queries
+        Agent->>PM: esearch (one query)
+        PM-->>Agent: ranked PMIDs
+    end
+    Note over Agent: merge + dedupe + reciprocal-rank fusion
+    Agent->>PM: efetch (full abstracts)
+    PM-->>Agent: XML records
+    Agent->>CL: messages.create (sonnet-4-6)
+    CL-->>Agent: markdown draft
+    Note over Agent: validate: ≥3 subsections, ≥2000 chars, no secrets
+    Agent->>SB: POST blog_posts (upsert)
+    SB-->>Agent: row id
+    Agent->>SB: POST agent_runs (run record)
+    Agent->>Store: PUT feeds/peptide-blog.xml (RSS regen)
+    Note over Agent: container exits, Railway billed ~30-60s
+```
+
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
 │                             USER (Tobias)                               │

@@ -117,6 +117,39 @@ const headingSlug = (text) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 60);
 
+// Highlight query matches inside a plain string. Returns a fragment of
+// alternating text + <mark> spans. Case-insensitive, literal match.
+function highlightMatches(text, query) {
+  if (!text) return text;
+  const q = (query || "").trim();
+  if (!q) return text;
+  const lower = text.toLowerCase();
+  const qLower = q.toLowerCase();
+  const parts = [];
+  let i = 0;
+  let key = 0;
+  while (i < text.length) {
+    const idx = lower.indexOf(qLower, i);
+    if (idx === -1) {
+      parts.push(text.slice(i));
+      break;
+    }
+    if (idx > i) parts.push(text.slice(i, idx));
+    parts.push(
+      <mark key={key++} style={{
+        background: "rgba(200, 168, 118, 0.22)",
+        color: "#F5E6C8",
+        borderRadius: 2,
+        padding: "0 2px",
+      }}>
+        {text.slice(idx, idx + q.length)}
+      </mark>
+    );
+    i = idx + q.length;
+  }
+  return <>{parts}</>;
+}
+
 // Recursively flatten react children into plain text (needed for h2 slug)
 const childrenToText = (children) => {
   if (children == null) return "";
@@ -125,6 +158,58 @@ const childrenToText = (children) => {
   if (typeof children === "object" && "props" in children) return childrenToText(children.props.children);
   return "";
 };
+
+// Simple toast hook (Task 72). Returns [toasts, push] — stacks up to 3.
+function useToasts() {
+  const [toasts, setToasts] = useState([]);
+  const push = (message) => {
+    const id = Math.random().toString(36).slice(2);
+    setToasts((t) => [...t.slice(-2), { id, message }]);
+    setTimeout(() => {
+      setToasts((t) => t.filter((x) => x.id !== id));
+    }, 2400);
+  };
+  return [toasts, push];
+}
+
+function ToastStack({ toasts }) {
+  if (toasts.length === 0) return null;
+  return (
+    <div style={{
+      position: "fixed",
+      bottom: 80,
+      right: 24,
+      display: "flex",
+      flexDirection: "column-reverse",
+      gap: 8,
+      zIndex: 150,
+      pointerEvents: "none",
+    }}>
+      {toasts.map((t) => (
+        <div
+          key={t.id}
+          style={{
+            background: "rgba(30,30,36,0.92)",
+            backdropFilter: "blur(20px) saturate(180%)",
+            WebkitBackdropFilter: "blur(20px) saturate(180%)",
+            border: "0.5px solid rgba(200, 168, 118, 0.4)",
+            borderRadius: 4,
+            padding: "10px 14px",
+            fontSize: 10,
+            letterSpacing: 1.5,
+            fontFamily: "'DM Mono', 'Courier New', monospace",
+            color: "#C8A876",
+            textTransform: "uppercase",
+            boxShadow: "0 6px 18px rgba(0,0,0,0.5)",
+            animation: "toastSlide 0.3s ease-out",
+          }}
+        >
+          {t.message}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 // Narrow-viewport hook (Task 54). Returns true when viewport < 500px.
 function useIsNarrow() {
@@ -183,6 +268,7 @@ export default function BlogView() {
   const [bookmarkIds, setBookmarkIds]   = useState(() => loadIdSet(BOOKMARK_KEY));
   const [showBookmarked, setShowBookmarked] = useState(false);
   const [paletteOpen, setPaletteOpen]   = useState(false);
+  const [toasts, pushToast] = useToasts();
   const searchRef = useRef(null);
   const savedScrollY = useRef(0);
 
@@ -215,8 +301,13 @@ export default function BlogView() {
   const toggleBookmark = (id) => {
     setBookmarkIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(id)) {
+        next.delete(id);
+        pushToast("bookmark removed");
+      } else {
+        next.add(id);
+        pushToast("bookmarked ★");
+      }
       saveIdSet(BOOKMARK_KEY, next);
       return next;
     });
@@ -387,6 +478,7 @@ export default function BlogView() {
     a.click();
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 500);
+    pushToast(`exported ${posts.length} posts`);
   };
 
   // Reset list cursor when filter changes
@@ -496,6 +588,7 @@ export default function BlogView() {
           onSelect={(p) => setSelected(p)}
         />
         {palette}
+        <ToastStack toasts={toasts} />
       </>
     );
   }
@@ -657,6 +750,7 @@ export default function BlogView() {
             isRead={readIds.has(p.id)}
             isBookmarked={bookmarkIds.has(p.id)}
             onToggleBookmark={() => toggleBookmark(p.id)}
+            query={query}
           />
         ))}
       </div>
@@ -680,6 +774,7 @@ export default function BlogView() {
       )}
 
       {palette}
+      <ToastStack toasts={toasts} />
     </div>
   );
 }
@@ -1182,7 +1277,7 @@ function AgentRunPill({ run }) {
 // ============================================================
 // List card
 // ============================================================
-function PostCard({ post, onOpen, highlighted = false, isRead = false, isBookmarked = false, onToggleBookmark }) {
+function PostCard({ post, onOpen, highlighted = false, isRead = false, isBookmarked = false, onToggleBookmark, query = "" }) {
   const minutes = readingMinutes(post.content);
   const ref = useRef(null);
   const ageDays = Math.floor(
@@ -1260,12 +1355,12 @@ function PostCard({ post, onOpen, highlighted = false, isRead = false, isBookmar
         fontSize: 16, color: GOLD, fontWeight: 700,
         lineHeight: 1.3, marginBottom: 8,
       }}>
-        {post.title}
+        {highlightMatches(post.title, query)}
       </div>
 
       {post.excerpt && (
         <div style={{ fontSize: 12, color: TEXT_SOFT, lineHeight: 1.5 }}>
-          {stripMarkdown(post.excerpt)}
+          {highlightMatches(stripMarkdown(post.excerpt), query)}
         </div>
       )}
 
