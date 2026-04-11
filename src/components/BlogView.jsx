@@ -42,6 +42,27 @@ const INPUT_STYLE = {
 const CACHE_KEY = "stack_tracker_blog_posts_cache_v1";
 const CACHE_TTL_MS = 1000 * 60 * 60 * 24 * 30; // keep 30 days
 
+// ---- Bookmarks + read state (per-user, local only) ----
+const READ_KEY      = "stack_tracker_blog_read_v1";
+const BOOKMARK_KEY  = "stack_tracker_blog_bookmarks_v1";
+
+function loadIdSet(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveIdSet(key, set) {
+  try {
+    localStorage.setItem(key, JSON.stringify([...set]));
+  } catch { /* quota */ }
+}
+
 function loadCache() {
   try {
     const raw = localStorage.getItem(CACHE_KEY);
@@ -127,7 +148,32 @@ export default function BlogView() {
   const [online, setOnline]         = useState(
     typeof navigator === "undefined" ? true : navigator.onLine
   );
+  const [readIds, setReadIds]           = useState(() => loadIdSet(READ_KEY));
+  const [bookmarkIds, setBookmarkIds]   = useState(() => loadIdSet(BOOKMARK_KEY));
+  const [showBookmarked, setShowBookmarked] = useState(false);
   const searchRef = useRef(null);
+
+  // Mark post as read when opened
+  useEffect(() => {
+    if (!selected) return;
+    setReadIds((prev) => {
+      if (prev.has(selected.id)) return prev;
+      const next = new Set(prev);
+      next.add(selected.id);
+      saveIdSet(READ_KEY, next);
+      return next;
+    });
+  }, [selected]);
+
+  const toggleBookmark = (id) => {
+    setBookmarkIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      saveIdSet(BOOKMARK_KEY, next);
+      return next;
+    });
+  };
 
   // Online/offline listener (Task 31)
   useEffect(() => {
@@ -236,9 +282,12 @@ export default function BlogView() {
     return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t);
   }, [posts]);
 
-  // Filter for list view (query AND tags)
+  // Filter for list view (query AND tags AND bookmarks)
   const filtered = useMemo(() => {
     let out = posts;
+    if (showBookmarked) {
+      out = out.filter((p) => bookmarkIds.has(p.id));
+    }
     if (activeTags.size > 0) {
       out = out.filter((p) => (p.tags || []).some((t) => activeTags.has(t)));
     }
@@ -255,7 +304,18 @@ export default function BlogView() {
       });
     }
     return out;
-  }, [posts, query, activeTags]);
+  }, [posts, query, activeTags, showBookmarked, bookmarkIds]);
+
+  const unreadCount = useMemo(
+    () => posts.filter((p) => !readIds.has(p.id)).length,
+    [posts, readIds]
+  );
+
+  const openRandomPost = () => {
+    if (filtered.length === 0) return;
+    const p = filtered[Math.floor(Math.random() * filtered.length)];
+    setSelected(p);
+  };
 
   // Reset list cursor when filter changes
   useEffect(() => { setListIndex(0); }, [query, activeTags]);
@@ -380,7 +440,7 @@ export default function BlogView() {
         {!online && <OfflinePill />}
       </div>
 
-      <div style={{ marginBottom: 12 }}>
+      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
         <input
           ref={searchRef}
           type="text"
@@ -389,7 +449,46 @@ export default function BlogView() {
           placeholder="Search posts by title, tag, or PMID…  (press /)"
           style={INPUT_STYLE}
         />
+        <button
+          onClick={openRandomPost}
+          title="Open a random post"
+          style={{
+            ...INPUT_STYLE,
+            width: 48,
+            padding: 0,
+            cursor: "pointer",
+            color: GOLD,
+            fontSize: 16,
+          }}
+        >
+          ⚃
+        </button>
+        <button
+          onClick={() => setShowBookmarked((s) => !s)}
+          title={showBookmarked ? "Show all posts" : "Show only bookmarks"}
+          style={{
+            ...INPUT_STYLE,
+            width: 48,
+            padding: 0,
+            cursor: "pointer",
+            color: showBookmarked ? GOLD : GOLD_DIM,
+            borderColor: showBookmarked ? GOLD : "rgba(200,168,118,0.18)",
+            fontSize: 16,
+            background: showBookmarked ? "rgba(200,168,118,0.12)" : INPUT_STYLE.background,
+          }}
+        >
+          ★
+        </button>
       </div>
+
+      {unreadCount > 0 && !showBookmarked && (
+        <div style={{
+          fontSize: 8, color: GOLD_DIM, letterSpacing: 2, marginBottom: 10,
+          fontFamily: MONO, textTransform: "uppercase",
+        }}>
+          {unreadCount} UNREAD
+        </div>
+      )}
 
       {allTags.length > 0 && (
         <div style={{
@@ -472,6 +571,9 @@ export default function BlogView() {
             post={p}
             onOpen={() => setSelected(p)}
             highlighted={i === listIndex}
+            isRead={readIds.has(p.id)}
+            isBookmarked={bookmarkIds.has(p.id)}
+            onToggleBookmark={() => toggleBookmark(p.id)}
           />
         ))}
       </div>
@@ -491,7 +593,7 @@ export default function BlogView() {
 }
 
 // ============================================================
-// Stats footer (Task 29)
+// Stats footer with sparkline (Tasks 29 + 44)
 // ============================================================
 function StatsFooter({ posts }) {
   const stats = useMemo(() => {
@@ -512,28 +614,105 @@ function StatsFooter({ posts }) {
     };
   }, [posts]);
 
+  // Post cadence: last 12 weeks, count of posts per week
+  const sparkline = useMemo(() => {
+    const WEEKS = 12;
+    const now = Date.now();
+    const msPerWeek = 7 * 24 * 60 * 60 * 1000;
+    const buckets = new Array(WEEKS).fill(0);
+    for (const p of posts) {
+      const t = new Date(p.published_at).getTime();
+      const weeksAgo = Math.floor((now - t) / msPerWeek);
+      if (weeksAgo >= 0 && weeksAgo < WEEKS) {
+        buckets[WEEKS - 1 - weeksAgo] += 1;
+      }
+    }
+    return buckets;
+  }, [posts]);
+
   return (
     <div style={{
       marginTop: 32,
       paddingTop: 16,
       borderTop: "0.5px solid rgba(200, 168, 118, 0.15)",
-      fontSize: 9,
-      color: TEXT_MUTE,
-      letterSpacing: 1.5,
       fontFamily: MONO,
-      textTransform: "uppercase",
-      display: "flex",
-      gap: 12,
-      flexWrap: "wrap",
-      justifyContent: "center",
     }}>
-      <span>{stats.posts} POSTS</span>
-      <span>·</span>
-      <span>{stats.pmids} UNIQUE PMIDs</span>
-      <span>·</span>
-      <span>NEWEST {stats.newest}</span>
-      <span>·</span>
-      <span>OLDEST {stats.oldest}</span>
+      <div style={{
+        fontSize: 9, color: TEXT_MUTE, letterSpacing: 1.5,
+        textTransform: "uppercase", display: "flex", gap: 12,
+        flexWrap: "wrap", justifyContent: "center", marginBottom: 14,
+      }}>
+        <span>{stats.posts} POSTS</span>
+        <span>·</span>
+        <span>{stats.pmids} UNIQUE PMIDs</span>
+        <span>·</span>
+        <span>NEWEST {stats.newest}</span>
+        <span>·</span>
+        <span>OLDEST {stats.oldest}</span>
+      </div>
+      <Sparkline data={sparkline} />
+      <div style={{
+        fontSize: 8, color: TEXT_MUTE, letterSpacing: 1.5,
+        textTransform: "uppercase", textAlign: "center", marginTop: 6,
+      }}>
+        POSTS PER WEEK · LAST 12 WEEKS
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// Sparkline — minimal inline SVG
+// ============================================================
+function Sparkline({ data }) {
+  if (!data || data.length === 0) return null;
+  const w = 240;
+  const h = 28;
+  const pad = 2;
+  const max = Math.max(1, ...data);
+  const stepX = (w - pad * 2) / Math.max(1, data.length - 1);
+  const points = data
+    .map((v, i) => {
+      const x = pad + i * stepX;
+      const y = h - pad - ((v / max) * (h - pad * 2));
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+
+  // Area fill polygon
+  const areaPoints =
+    `${pad},${h - pad} ` + points + ` ${w - pad},${h - pad}`;
+
+  return (
+    <div style={{ display: "flex", justifyContent: "center" }}>
+      <svg
+        width={w}
+        height={h}
+        viewBox={`0 0 ${w} ${h}`}
+        style={{ display: "block" }}
+      >
+        <defs>
+          <linearGradient id="spark-gold" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#C8A876" stopOpacity="0.45" />
+            <stop offset="100%" stopColor="#C8A876" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <polygon points={areaPoints} fill="url(#spark-gold)" />
+        <polyline
+          points={points}
+          fill="none"
+          stroke="#C8A876"
+          strokeWidth="1"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+        />
+        {data.map((v, i) => {
+          if (v === 0) return null;
+          const x = pad + i * stepX;
+          const y = h - pad - ((v / max) * (h - pad * 2));
+          return <circle key={i} cx={x} cy={y} r="1.5" fill="#C8A876" />;
+        })}
+      </svg>
     </div>
   );
 }
@@ -622,7 +801,7 @@ function AgentRunPill({ run }) {
 // ============================================================
 // List card
 // ============================================================
-function PostCard({ post, onOpen, highlighted = false }) {
+function PostCard({ post, onOpen, highlighted = false, isRead = false, isBookmarked = false, onToggleBookmark }) {
   const minutes = readingMinutes(post.content);
   const ref = useRef(null);
 
@@ -634,24 +813,35 @@ function PostCard({ post, onOpen, highlighted = false }) {
   }, [highlighted]);
 
   return (
-    <button
-      ref={ref}
-      onClick={onOpen}
-      style={{
-        ...PANEL,
-        padding: 18,
-        textAlign: "left",
-        cursor: "pointer",
-        color: TEXT,
-        fontFamily: MONO,
-        width: "100%",
-        borderColor: highlighted ? GOLD : "rgba(200, 168, 118, 0.28)",
-        boxShadow: highlighted
-          ? "0 4px 14px rgba(0,0,0,0.5), 0 0 0 1px rgba(200,168,118,0.4), inset 0 0.5px 0 rgba(255,255,255,0.08)"
-          : "0 4px 14px rgba(0,0,0,0.5), inset 0 0.5px 0 rgba(255,255,255,0.08)",
-        transition: "box-shadow 0.15s, border-color 0.15s",
-      }}
-    >
+    <div style={{ position: "relative" }}>
+      <button
+        ref={ref}
+        onClick={onOpen}
+        style={{
+          ...PANEL,
+          padding: 18,
+          paddingRight: 44, // leave room for bookmark button
+          textAlign: "left",
+          cursor: "pointer",
+          color: TEXT,
+          fontFamily: MONO,
+          width: "100%",
+          opacity: isRead ? 0.72 : 1,
+          borderColor: highlighted ? GOLD : "rgba(200, 168, 118, 0.28)",
+          boxShadow: highlighted
+            ? "0 4px 14px rgba(0,0,0,0.5), 0 0 0 1px rgba(200,168,118,0.4), inset 0 0.5px 0 rgba(255,255,255,0.08)"
+            : "0 4px 14px rgba(0,0,0,0.5), inset 0 0.5px 0 rgba(255,255,255,0.08)",
+          transition: "box-shadow 0.15s, border-color 0.15s, opacity 0.15s",
+        }}
+      >
+        {!isRead && (
+          <div style={{
+            position: "absolute", top: 14, left: 6,
+            width: 4, height: 4, borderRadius: "50%",
+            background: GOLD,
+            boxShadow: `0 0 6px ${GOLD}`,
+          }} />
+        )}
       <div style={{
         fontSize: 9, color: GOLD_DIM, letterSpacing: 2, marginBottom: 6,
         display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center",
@@ -694,7 +884,35 @@ function PostCard({ post, onOpen, highlighted = false }) {
           ))}
         </div>
       )}
-    </button>
+      </button>
+
+      {/* Bookmark star — absolute-positioned over the card */}
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleBookmark?.();
+        }}
+        aria-label={isBookmarked ? "Remove bookmark" : "Add bookmark"}
+        style={{
+          position: "absolute",
+          top: 10,
+          right: 10,
+          width: 30,
+          height: 30,
+          background: "transparent",
+          border: "none",
+          cursor: "pointer",
+          color: isBookmarked ? GOLD : "rgba(154,148,136,0.4)",
+          fontSize: 16,
+          padding: 0,
+          transition: "color 0.15s, transform 0.15s",
+        }}
+        onMouseEnter={(e) => { e.currentTarget.style.transform = "scale(1.15)"; }}
+        onMouseLeave={(e) => { e.currentTarget.style.transform = "scale(1)"; }}
+      >
+        ★
+      </button>
+    </div>
   );
 }
 
