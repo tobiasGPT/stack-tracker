@@ -108,6 +108,19 @@ const stripMarkdown = (s) =>
     .replace(/\*([^*]+)\*/g, "$1")
     .replace(/`([^`]+)`/g, "$1");
 
+// Narrow-viewport hook (Task 54). Returns true when viewport < 500px.
+function useIsNarrow() {
+  const [narrow, setNarrow] = useState(
+    typeof window === "undefined" ? false : window.innerWidth < 500
+  );
+  useEffect(() => {
+    const onResize = () => setNarrow(window.innerWidth < 500);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return narrow;
+}
+
 const relativeTime = (iso) => {
   if (!iso) return "never";
   const diff = Date.now() - new Date(iso).getTime();
@@ -315,6 +328,19 @@ export default function BlogView() {
     if (filtered.length === 0) return;
     const p = filtered[Math.floor(Math.random() * filtered.length)];
     setSelected(p);
+  };
+
+  const exportAllPosts = () => {
+    if (posts.length === 0) return;
+    const blob = new Blob([JSON.stringify(posts, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `peptide-blog-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 500);
   };
 
   // Reset list cursor when filter changes
@@ -587,32 +613,47 @@ export default function BlogView() {
         </div>
       )}
 
-      {posts.length > 0 && <StatsFooter posts={posts} />}
+      {posts.length > 0 && (
+        <StatsFooter
+          posts={posts}
+          readIds={readIds}
+          onExport={exportAllPosts}
+        />
+      )}
     </div>
   );
 }
 
 // ============================================================
-// Stats footer with sparkline (Tasks 29 + 44)
+// Stats footer with sparkline + reading goal + export (Tasks 29, 44, 50, 53)
 // ============================================================
-function StatsFooter({ posts }) {
+function StatsFooter({ posts, readIds, onExport }) {
   const stats = useMemo(() => {
     const pmids = new Set();
     let newest = 0;
     let oldest = Infinity;
+    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    let last7Total = 0;
+    let last7Read = 0;
     for (const p of posts) {
       for (const s of p.sources || []) pmids.add(String(s));
       const t = new Date(p.published_at).getTime();
       if (t > newest) newest = t;
       if (t < oldest) oldest = t;
+      if (t >= weekAgo) {
+        last7Total += 1;
+        if (readIds?.has(p.id)) last7Read += 1;
+      }
     }
     return {
       posts: posts.length,
       pmids: pmids.size,
       newest: newest ? fmtDate(new Date(newest).toISOString()) : "—",
       oldest: oldest !== Infinity ? fmtDate(new Date(oldest).toISOString()) : "—",
+      last7Total,
+      last7Read,
     };
-  }, [posts]);
+  }, [posts, readIds]);
 
   // Post cadence: last 12 weeks, count of posts per week
   const sparkline = useMemo(() => {
@@ -657,6 +698,64 @@ function StatsFooter({ posts }) {
       }}>
         POSTS PER WEEK · LAST 12 WEEKS
       </div>
+
+      {stats.last7Total > 0 && (
+        <div style={{
+          marginTop: 18,
+          fontSize: 9, color: GOLD_DIM, letterSpacing: 1.5,
+          textTransform: "uppercase", textAlign: "center",
+        }}>
+          READING GOAL · {stats.last7Read} of {stats.last7Total} POSTS READ THIS WEEK
+          <div style={{
+            marginTop: 6,
+            height: 3,
+            background: "rgba(200,168,118,0.1)",
+            borderRadius: 1.5,
+            maxWidth: 220,
+            marginLeft: "auto",
+            marginRight: "auto",
+            overflow: "hidden",
+          }}>
+            <div style={{
+              width: `${Math.round((stats.last7Read / stats.last7Total) * 100)}%`,
+              height: "100%",
+              background: "linear-gradient(90deg, #C8A876 0%, #A8884E 100%)",
+              boxShadow: "0 0 8px rgba(200,168,118,0.4)",
+              transition: "width 0.3s",
+            }} />
+          </div>
+        </div>
+      )}
+
+      {onExport && (
+        <div style={{
+          marginTop: 18, display: "flex", justifyContent: "center",
+        }}>
+          <button
+            onClick={onExport}
+            style={{
+              background: "rgba(255,255,255,0.02)",
+              border: `0.5px solid ${GOLD_SOFT}`,
+              color: GOLD_DIM,
+              fontSize: 8, letterSpacing: 2, fontFamily: MONO, cursor: "pointer",
+              padding: "6px 14px",
+              borderRadius: 4,
+              textTransform: "uppercase",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.color = GOLD;
+              e.currentTarget.style.borderColor = GOLD;
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.color = GOLD_DIM;
+              e.currentTarget.style.borderColor = GOLD_SOFT;
+            }}
+          >
+            ⬇ EXPORT ALL POSTS (JSON)
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -924,6 +1023,7 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
   const [progress, setProgress] = useState(0);
   const [showTop, setShowTop] = useState(false);
   const [copied, setCopied] = useState(false);
+  const narrow = useIsNarrow();
 
   const copyLink = async () => {
     try {
@@ -944,6 +1044,31 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
     } catch {
       // clipboard denied — silently no-op
     }
+  };
+
+  const downloadMarkdown = () => {
+    // Reconstruct a proper markdown file with frontmatter
+    const frontmatter = [
+      "---",
+      `title: ${JSON.stringify(post.title || "")}`,
+      `date: ${(post.published_at || "").slice(0, 10)}`,
+      `tags: [${(post.tags || []).map((t) => JSON.stringify(t)).join(", ")}]`,
+      `sources: [${(post.sources || []).join(", ")}]`,
+      `excerpt: ${JSON.stringify(post.excerpt || "")}`,
+      "---",
+      "",
+    ].join("\n");
+    const full = frontmatter + (post.content || "");
+
+    const blob = new Blob([full], { type: "text/markdown" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${post.slug || "post"}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 500);
   };
 
   // Scroll to top when entering detail view
@@ -998,23 +1123,45 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
         >
           ← BACK TO POSTS
         </button>
-        <button
-          onClick={copyLink}
-          style={{
-            background: "rgba(255,255,255,0.02)",
-            backdropFilter: "blur(24px)",
-            WebkitBackdropFilter: "blur(24px)",
-            border: `0.5px solid ${copied ? "#7EB8A4" : GOLD_SOFT}`,
-            color: copied ? "#7EB8A4" : GOLD_DIM,
-            fontSize: 9, letterSpacing: 2, fontFamily: MONO, cursor: "pointer",
-            padding: "6px 12px",
-            borderRadius: 4,
-            textTransform: "uppercase",
-            transition: "all 0.15s",
-          }}
-        >
-          {copied ? "COPIED ✓" : "COPY LINK"}
-        </button>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button
+            onClick={downloadMarkdown}
+            title="Download this post as a .md file"
+            style={{
+              background: "rgba(255,255,255,0.02)",
+              backdropFilter: "blur(24px)",
+              WebkitBackdropFilter: "blur(24px)",
+              border: `0.5px solid ${GOLD_SOFT}`,
+              color: GOLD_DIM,
+              fontSize: 9, letterSpacing: 2, fontFamily: MONO, cursor: "pointer",
+              padding: "6px 12px",
+              borderRadius: 4,
+              textTransform: "uppercase",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.color = GOLD; e.currentTarget.style.borderColor = GOLD; }}
+            onMouseLeave={(e) => { e.currentTarget.style.color = GOLD_DIM; e.currentTarget.style.borderColor = GOLD_SOFT; }}
+          >
+            ⬇ .MD
+          </button>
+          <button
+            onClick={copyLink}
+            style={{
+              background: "rgba(255,255,255,0.02)",
+              backdropFilter: "blur(24px)",
+              WebkitBackdropFilter: "blur(24px)",
+              border: `0.5px solid ${copied ? "#7EB8A4" : GOLD_SOFT}`,
+              color: copied ? "#7EB8A4" : GOLD_DIM,
+              fontSize: 9, letterSpacing: 2, fontFamily: MONO, cursor: "pointer",
+              padding: "6px 12px",
+              borderRadius: 4,
+              textTransform: "uppercase",
+              transition: "all 0.15s",
+            }}
+          >
+            {copied ? "COPIED ✓" : "COPY LINK"}
+          </button>
+        </div>
       </div>
 
       <div style={{
@@ -1027,7 +1174,7 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
       </div>
 
       <h1 style={{
-        fontSize: 22, color: GOLD, fontWeight: 700,
+        fontSize: narrow ? 18 : 22, color: GOLD, fontWeight: 700,
         lineHeight: 1.25, marginTop: 0, marginBottom: 20, fontFamily: MONO,
       }}>
         {post.title}
@@ -1077,10 +1224,10 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
 
       <div style={{
         ...PANEL,
-        padding: "28px 26px",
+        padding: narrow ? "20px 16px" : "28px 26px",
         color: TEXT_SOFT,
         fontFamily: MONO,
-        fontSize: 13,
+        fontSize: narrow ? 12 : 13,
         lineHeight: 1.8,
         maxWidth: 760,
       }}>
@@ -1159,13 +1306,14 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
         </Suspense>
       </div>
 
-      {/* Prev/next navigation */}
+      {/* Prev/next navigation — stack vertically on narrow screens */}
       {(prev || next) && (
         <div style={{
           display: "flex",
           gap: 12,
           marginTop: 28,
           flexWrap: "wrap",
+          flexDirection: narrow ? "column" : "row",
         }}>
           {prev ? (
             <NeighborLink label="← NEWER" post={prev} onSelect={onSelect} />
