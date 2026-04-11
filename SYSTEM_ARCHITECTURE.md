@@ -107,6 +107,18 @@ One project (`lgjtjsdelqafseakofxo`) hosts everything:
 | `protocols`   | owner only     | user (rls)       | **yes**   |
 | `photos`      | owner only     | user (rls)       | **yes**   |
 
+### Supabase Storage buckets
+
+| Bucket  | Visibility | Purpose | Written by |
+|---------|------------|---------|------------|
+| `feeds` | public     | RSS 2.0 feed `peptide-blog.xml` | agent |
+
+**RSS feed URL (live):**
+`https://lgjtjsdelqafseakofxo.supabase.co/storage/v1/object/public/feeds/peptide-blog.xml`
+
+Any feed reader can subscribe. Regenerated automatically on every successful
+Monday publish — contains the latest 50 posts with full content embedded.
+
 **Critical:** the service_role key lives ONLY on Railway (env var). It bypasses
 RLS on every table. Never put it in frontend code, commits, or chat.
 

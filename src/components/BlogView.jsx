@@ -108,6 +108,24 @@ const stripMarkdown = (s) =>
     .replace(/\*([^*]+)\*/g, "$1")
     .replace(/`([^`]+)`/g, "$1");
 
+// Slugify a heading so TOC links and rendered h2 ids match exactly
+const headingSlug = (text) =>
+  (text || "")
+    .toLowerCase()
+    .replace(/[^\w\s-]/g, "")
+    .replace(/[\s_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+
+// Recursively flatten react children into plain text (needed for h2 slug)
+const childrenToText = (children) => {
+  if (children == null) return "";
+  if (typeof children === "string" || typeof children === "number") return String(children);
+  if (Array.isArray(children)) return children.map(childrenToText).join("");
+  if (typeof children === "object" && "props" in children) return childrenToText(children.props.children);
+  return "";
+};
+
 // Narrow-viewport hook (Task 54). Returns true when viewport < 500px.
 function useIsNarrow() {
   const [narrow, setNarrow] = useState(
@@ -165,6 +183,7 @@ export default function BlogView() {
   const [bookmarkIds, setBookmarkIds]   = useState(() => loadIdSet(BOOKMARK_KEY));
   const [showBookmarked, setShowBookmarked] = useState(false);
   const searchRef = useRef(null);
+  const savedScrollY = useRef(0);
 
   // Mark post as read when opened
   useEffect(() => {
@@ -176,6 +195,20 @@ export default function BlogView() {
       saveIdSet(READ_KEY, next);
       return next;
     });
+  }, [selected]);
+
+  // Scroll restoration: save Y when opening a post, restore when closing
+  useEffect(() => {
+    if (selected) {
+      savedScrollY.current = window.scrollY;
+      return;
+    }
+    // Just returned to list — restore the saved scroll position
+    if (savedScrollY.current > 0) {
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: savedScrollY.current, behavior: "auto" });
+      });
+    }
   }, [selected]);
 
   const toggleBookmark = (id) => {
@@ -618,6 +651,7 @@ export default function BlogView() {
           posts={posts}
           readIds={readIds}
           onExport={exportAllPosts}
+          feedUrl="https://lgjtjsdelqafseakofxo.supabase.co/storage/v1/object/public/feeds/peptide-blog.xml"
         />
       )}
     </div>
@@ -627,16 +661,21 @@ export default function BlogView() {
 // ============================================================
 // Stats footer with sparkline + reading goal + export (Tasks 29, 44, 50, 53)
 // ============================================================
-function StatsFooter({ posts, readIds, onExport }) {
+function StatsFooter({ posts, readIds, onExport, feedUrl }) {
   const stats = useMemo(() => {
     const pmids = new Set();
+    const pmidCounts = new Map();
     let newest = 0;
     let oldest = Infinity;
     const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
     let last7Total = 0;
     let last7Read = 0;
     for (const p of posts) {
-      for (const s of p.sources || []) pmids.add(String(s));
+      for (const s of p.sources || []) {
+        const key = String(s);
+        pmids.add(key);
+        pmidCounts.set(key, (pmidCounts.get(key) || 0) + 1);
+      }
       const t = new Date(p.published_at).getTime();
       if (t > newest) newest = t;
       if (t < oldest) oldest = t;
@@ -645,6 +684,17 @@ function StatsFooter({ posts, readIds, onExport }) {
         if (readIds?.has(p.id)) last7Read += 1;
       }
     }
+
+    // Find the most-cited PMID (only meaningful when count > 1)
+    let topPmid = null;
+    let topCount = 1;
+    for (const [pmid, count] of pmidCounts) {
+      if (count > topCount) {
+        topPmid = pmid;
+        topCount = count;
+      }
+    }
+
     return {
       posts: posts.length,
       pmids: pmids.size,
@@ -652,8 +702,23 @@ function StatsFooter({ posts, readIds, onExport }) {
       oldest: oldest !== Infinity ? fmtDate(new Date(oldest).toISOString()) : "—",
       last7Total,
       last7Read,
+      topPmid,
+      topCount,
     };
   }, [posts, readIds]);
+
+  const [rssCopied, setRssCopied] = useState(false);
+  const copyRss = async () => {
+    if (!feedUrl) return;
+    try {
+      await navigator.clipboard.writeText(feedUrl);
+      setRssCopied(true);
+      setTimeout(() => setRssCopied(false), 1800);
+    } catch {
+      // fallback — open in new tab
+      window.open(feedUrl, "_blank", "noopener");
+    }
+  };
 
   // Post cadence: last 12 weeks, count of posts per week
   const sparkline = useMemo(() => {
@@ -727,10 +792,28 @@ function StatsFooter({ posts, readIds, onExport }) {
         </div>
       )}
 
-      {onExport && (
+      {stats.topPmid && (
         <div style={{
-          marginTop: 18, display: "flex", justifyContent: "center",
+          marginTop: 14, fontSize: 9, color: GOLD_DIM, letterSpacing: 1.5,
+          textAlign: "center", textTransform: "uppercase",
         }}>
+          MOST CITED PAPER ·{" "}
+          <a
+            href={`https://pubmed.ncbi.nlm.nih.gov/${stats.topPmid}/`}
+            target="_blank"
+            rel="noreferrer"
+            style={{ color: GOLD, textDecoration: "underline", textDecorationColor: "rgba(200,168,118,0.4)" }}
+          >
+            PMID {stats.topPmid}
+          </a>
+          {" "}· {stats.topCount} POSTS
+        </div>
+      )}
+
+      <div style={{
+        marginTop: 18, display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap",
+      }}>
+        {onExport && (
           <button
             onClick={onExport}
             style={{
@@ -752,10 +835,28 @@ function StatsFooter({ posts, readIds, onExport }) {
               e.currentTarget.style.borderColor = GOLD_SOFT;
             }}
           >
-            ⬇ EXPORT ALL POSTS (JSON)
+            ⬇ EXPORT JSON
           </button>
-        </div>
-      )}
+        )}
+        {feedUrl && (
+          <button
+            onClick={copyRss}
+            title={feedUrl}
+            style={{
+              background: rssCopied ? "rgba(126, 184, 164, 0.08)" : "rgba(255,255,255,0.02)",
+              border: `0.5px solid ${rssCopied ? "#7EB8A4" : GOLD_SOFT}`,
+              color: rssCopied ? "#7EB8A4" : GOLD_DIM,
+              fontSize: 8, letterSpacing: 2, fontFamily: MONO, cursor: "pointer",
+              padding: "6px 14px",
+              borderRadius: 4,
+              textTransform: "uppercase",
+              transition: "all 0.15s",
+            }}
+          >
+            {rssCopied ? "✓ RSS URL COPIED" : "📡 COPY RSS URL"}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -903,6 +1004,10 @@ function AgentRunPill({ run }) {
 function PostCard({ post, onOpen, highlighted = false, isRead = false, isBookmarked = false, onToggleBookmark }) {
   const minutes = readingMinutes(post.content);
   const ref = useRef(null);
+  const ageDays = Math.floor(
+    (Date.now() - new Date(post.published_at).getTime()) / (1000 * 60 * 60 * 24)
+  );
+  const isStale = ageDays > 30;
 
   // When keyboard cursor lands on this card, scroll it into view
   useEffect(() => {
@@ -955,6 +1060,17 @@ function PostCard({ post, onOpen, highlighted = false, isRead = false, isBookmar
           border: `0.5px solid rgba(154,148,136,0.3)`,
           borderRadius: 3,
         }}>{relativeTime(post.published_at).toUpperCase()}</span>
+        {isStale && (
+          <span style={{
+            color: "#9A9488",
+            textTransform: "uppercase",
+            fontSize: 8,
+            letterSpacing: 1.5,
+            padding: "1px 6px",
+            border: "0.5px dashed rgba(154,148,136,0.35)",
+            borderRadius: 3,
+          }}>STALE</span>
+        )}
         {post.sources?.length > 0 && <span>· {post.sources.length} SOURCES</span>}
         <span>· {minutes} MIN READ</span>
       </div>
@@ -1024,6 +1140,33 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
   const [showTop, setShowTop] = useState(false);
   const [copied, setCopied] = useState(false);
   const narrow = useIsNarrow();
+
+  // Extract h2 headings from the post body for an in-post table of contents
+  const headings = useMemo(() => {
+    const out = [];
+    const seen = new Set();
+    const lines = (post.content || "").split("\n");
+    for (const line of lines) {
+      const mm = /^## (.+?)\s*$/.exec(line);
+      if (!mm) continue;
+      const text = mm[1].trim();
+      let id = headingSlug(text);
+      // Dedupe if two headings slugify to the same thing
+      let n = 1;
+      while (seen.has(id)) {
+        n += 1;
+        id = `${headingSlug(text)}-${n}`;
+      }
+      seen.add(id);
+      out.push({ id, text });
+    }
+    return out;
+  }, [post.content]);
+
+  const scrollToHeading = (id) => {
+    const el = document.getElementById(id);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   const copyLink = async () => {
     try {
@@ -1180,6 +1323,47 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
         {post.title}
       </h1>
 
+      {/* In-post table of contents (Task 61) */}
+      {headings.length >= 3 && (
+        <div style={{
+          ...PANEL,
+          padding: "14px 18px",
+          marginBottom: 22,
+          fontFamily: MONO,
+        }}>
+          <div style={{
+            fontSize: 8, color: GOLD_DIM, letterSpacing: 2,
+            textTransform: "uppercase", marginBottom: 10,
+          }}>
+            In This Post
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            {headings.map((h) => (
+              <button
+                key={h.id}
+                onClick={() => scrollToHeading(h.id)}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: GOLD_DIM,
+                  cursor: "pointer",
+                  padding: "4px 0",
+                  textAlign: "left",
+                  fontFamily: MONO,
+                  fontSize: 11,
+                  letterSpacing: 0.5,
+                  transition: "color 0.15s",
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.color = GOLD; }}
+                onMouseLeave={(e) => { e.currentTarget.style.color = GOLD_DIM; }}
+              >
+                → {h.text}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Source pills — clickable PMIDs */}
       {post.sources?.length > 0 && (
         <div style={{ marginBottom: 22 }}>
@@ -1242,14 +1426,19 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
         <ReactMarkdown
           components={{
             h1: () => null,
-            h2: ({ children }) => (
-              <h2 style={{
-                fontSize: 11, color: GOLD, letterSpacing: 2.5, textTransform: "uppercase",
-                marginTop: 36, marginBottom: 14, paddingBottom: 10,
-                borderBottom: `0.5px solid ${GOLD_SOFT}`,
-                fontWeight: 700,
-              }}>{children}</h2>
-            ),
+            h2: ({ children }) => {
+              const text = childrenToText(children);
+              const id = headingSlug(text);
+              return (
+                <h2 id={id} style={{
+                  fontSize: 11, color: GOLD, letterSpacing: 2.5, textTransform: "uppercase",
+                  marginTop: 36, marginBottom: 14, paddingBottom: 10,
+                  borderBottom: `0.5px solid ${GOLD_SOFT}`,
+                  fontWeight: 700,
+                  scrollMarginTop: 20,
+                }}>{children}</h2>
+              );
+            },
             h3: ({ children }) => (
               <h3 style={{
                 fontSize: 15, color: TEXT, fontWeight: 700,
