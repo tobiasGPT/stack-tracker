@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
+
+// Code-split: react-markdown is ~115kb gzipped. Only load it when a user opens
+// a post (PostDetail renders), keeping the initial bundle fast.
+const ReactMarkdown = lazy(() => import("react-markdown"));
 
 // ---- Design tokens (match App.jsx GLASS aesthetic) ----
 const MONO      = "'DM Mono', 'Courier New', monospace";
@@ -121,7 +124,22 @@ export default function BlogView() {
   const [activeTags, setActiveTags] = useState(new Set());
   const [lastRun, setLastRun]       = useState(null);
   const [listIndex, setListIndex]   = useState(0);  // keyboard-nav cursor
+  const [online, setOnline]         = useState(
+    typeof navigator === "undefined" ? true : navigator.onLine
+  );
   const searchRef = useRef(null);
+
+  // Online/offline listener (Task 31)
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => {
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -150,6 +168,42 @@ export default function BlogView() {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Hash-based deep linking: #blog/<slug> auto-selects matching post.
+  // Also listens to hashchange so browser back/forward work.
+  useEffect(() => {
+    const applyHash = () => {
+      const h = (window.location.hash || "").replace(/^#\/?/, "");
+      const m = h.match(/^blog\/(.+)$/);
+      if (m) {
+        const slug = decodeURIComponent(m[1]);
+        const found = posts.find((p) => p.slug === slug);
+        if (found) setSelected(found);
+      } else {
+        // If the hash is cleared, close detail
+        setSelected((cur) => (cur ? null : cur));
+      }
+    };
+    applyHash();
+    window.addEventListener("hashchange", applyHash);
+    return () => window.removeEventListener("hashchange", applyHash);
+  }, [posts]);
+
+  // When a post is selected/deselected, sync to the URL hash
+  useEffect(() => {
+    if (selected) {
+      const want = `#blog/${encodeURIComponent(selected.slug)}`;
+      if (window.location.hash !== want) {
+        // Use pushState so back button closes the post
+        window.history.pushState(null, "", want);
+      }
+    } else {
+      const h = window.location.hash || "";
+      if (h.startsWith("#blog/")) {
+        window.history.pushState(null, "", window.location.pathname + window.location.search);
+      }
+    }
+  }, [selected]);
 
   // Fetch latest agent run (runs in parallel, non-blocking)
   useEffect(() => {
@@ -321,7 +375,10 @@ export default function BlogView() {
         )}
       </div>
 
-      {lastRun && <AgentRunPill run={lastRun} />}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        {lastRun && <AgentRunPill run={lastRun} />}
+        {!online && <OfflinePill />}
+      </div>
 
       <div style={{ marginBottom: 12 }}>
         <input
@@ -427,6 +484,87 @@ export default function BlogView() {
           TIP: J/K TO NAVIGATE · ENTER TO OPEN · / TO SEARCH · ESC TO CLOSE
         </div>
       )}
+
+      {posts.length > 0 && <StatsFooter posts={posts} />}
+    </div>
+  );
+}
+
+// ============================================================
+// Stats footer (Task 29)
+// ============================================================
+function StatsFooter({ posts }) {
+  const stats = useMemo(() => {
+    const pmids = new Set();
+    let newest = 0;
+    let oldest = Infinity;
+    for (const p of posts) {
+      for (const s of p.sources || []) pmids.add(String(s));
+      const t = new Date(p.published_at).getTime();
+      if (t > newest) newest = t;
+      if (t < oldest) oldest = t;
+    }
+    return {
+      posts: posts.length,
+      pmids: pmids.size,
+      newest: newest ? fmtDate(new Date(newest).toISOString()) : "—",
+      oldest: oldest !== Infinity ? fmtDate(new Date(oldest).toISOString()) : "—",
+    };
+  }, [posts]);
+
+  return (
+    <div style={{
+      marginTop: 32,
+      paddingTop: 16,
+      borderTop: "0.5px solid rgba(200, 168, 118, 0.15)",
+      fontSize: 9,
+      color: TEXT_MUTE,
+      letterSpacing: 1.5,
+      fontFamily: MONO,
+      textTransform: "uppercase",
+      display: "flex",
+      gap: 12,
+      flexWrap: "wrap",
+      justifyContent: "center",
+    }}>
+      <span>{stats.posts} POSTS</span>
+      <span>·</span>
+      <span>{stats.pmids} UNIQUE PMIDs</span>
+      <span>·</span>
+      <span>NEWEST {stats.newest}</span>
+      <span>·</span>
+      <span>OLDEST {stats.oldest}</span>
+    </div>
+  );
+}
+
+// ============================================================
+// Offline indicator (Task 31)
+// ============================================================
+function OfflinePill() {
+  return (
+    <div style={{
+      display: "inline-flex",
+      alignItems: "center",
+      gap: 6,
+      padding: "8px 12px",
+      marginBottom: 14,
+      background: "rgba(200, 126, 126, 0.08)",
+      border: "0.5px solid rgba(200, 126, 126, 0.35)",
+      borderRadius: 4,
+      fontFamily: MONO,
+      fontSize: 9,
+      letterSpacing: 2,
+      color: "#C87E7E",
+      textTransform: "uppercase",
+    }}>
+      <span style={{
+        display: "inline-block",
+        width: 6, height: 6, borderRadius: "50%",
+        background: "#C87E7E",
+        boxShadow: "0 0 8px #C87E7E",
+      }} />
+      Offline · Showing Cached
     </div>
   );
 }
@@ -516,9 +654,18 @@ function PostCard({ post, onOpen, highlighted = false }) {
     >
       <div style={{
         fontSize: 9, color: GOLD_DIM, letterSpacing: 2, marginBottom: 6,
-        display: "flex", gap: 12, flexWrap: "wrap",
+        display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center",
       }}>
         <span>{fmtDate(post.published_at)}</span>
+        <span style={{
+          color: TEXT_MUTE,
+          textTransform: "uppercase",
+          fontSize: 8,
+          letterSpacing: 1.5,
+          padding: "1px 6px",
+          border: `0.5px solid rgba(154,148,136,0.3)`,
+          borderRadius: 3,
+        }}>{relativeTime(post.published_at).toUpperCase()}</span>
         {post.sources?.length > 0 && <span>· {post.sources.length} SOURCES</span>}
         <span>· {minutes} MIN READ</span>
       </div>
@@ -558,6 +705,28 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
   const scrollRef = useRef(null);
   const [progress, setProgress] = useState(0);
   const [showTop, setShowTop] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const copyLink = async () => {
+    try {
+      const url = `${window.location.origin}${window.location.pathname}#blog/${encodeURIComponent(post.slug)}`;
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        // Fallback for old browsers / file:// contexts
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // clipboard denied — silently no-op
+    }
+  };
 
   // Scroll to top when entering detail view
   useEffect(() => {
@@ -597,16 +766,38 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
         }} />
       </div>
 
-      <button
-        onClick={onBack}
-        style={{
-          background: "none", border: "none", color: GOLD_DIM,
-          fontSize: 10, letterSpacing: 2, fontFamily: MONO, cursor: "pointer",
-          marginBottom: 18, padding: 0,
-        }}
-      >
-        ← BACK TO POSTS
-      </button>
+      <div style={{
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+        marginBottom: 18, gap: 10, flexWrap: "wrap",
+      }}>
+        <button
+          onClick={onBack}
+          style={{
+            background: "none", border: "none", color: GOLD_DIM,
+            fontSize: 10, letterSpacing: 2, fontFamily: MONO, cursor: "pointer",
+            padding: 0,
+          }}
+        >
+          ← BACK TO POSTS
+        </button>
+        <button
+          onClick={copyLink}
+          style={{
+            background: "rgba(255,255,255,0.02)",
+            backdropFilter: "blur(24px)",
+            WebkitBackdropFilter: "blur(24px)",
+            border: `0.5px solid ${copied ? "#7EB8A4" : GOLD_SOFT}`,
+            color: copied ? "#7EB8A4" : GOLD_DIM,
+            fontSize: 9, letterSpacing: 2, fontFamily: MONO, cursor: "pointer",
+            padding: "6px 12px",
+            borderRadius: 4,
+            textTransform: "uppercase",
+            transition: "all 0.15s",
+          }}
+        >
+          {copied ? "COPIED ✓" : "COPY LINK"}
+        </button>
+      </div>
 
       <div style={{
         fontSize: 9, color: GOLD_DIM, letterSpacing: 2, marginBottom: 10,
@@ -675,6 +866,14 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
         lineHeight: 1.8,
         maxWidth: 760,
       }}>
+        <Suspense fallback={
+          <div style={{
+            color: GOLD_DIM, fontSize: 10, letterSpacing: 3, fontFamily: MONO,
+            padding: 20, textAlign: "center",
+          }}>
+            LOADING RENDERER…
+          </div>
+        }>
         <ReactMarkdown
           components={{
             h1: () => null,
@@ -739,6 +938,7 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
         >
           {post.content}
         </ReactMarkdown>
+        </Suspense>
       </div>
 
       {/* Prev/next navigation */}
