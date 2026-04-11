@@ -84,6 +84,28 @@ const stripMarkdown = (s) =>
     .replace(/\*([^*]+)\*/g, "$1")
     .replace(/`([^`]+)`/g, "$1");
 
+const relativeTime = (iso) => {
+  if (!iso) return "never";
+  const diff = Date.now() - new Date(iso).getTime();
+  const mins = Math.round(diff / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.round(hrs / 24);
+  if (days < 30) return `${days}d ago`;
+  const months = Math.round(days / 30);
+  return `${months}mo ago`;
+};
+
+const STATUS_COLORS = {
+  success:       { bg: "rgba(126, 184, 164, 0.1)",  border: "rgba(126, 184, 164, 0.4)", text: "#7EB8A4" },
+  error:         { bg: "rgba(200, 126, 126, 0.1)",  border: "rgba(200, 126, 126, 0.4)", text: "#C87E7E" },
+  running:       { bg: "rgba(200, 168, 118, 0.1)",  border: "rgba(200, 168, 118, 0.4)", text: GOLD },
+  skipped_empty: { bg: "rgba(154, 148, 136, 0.08)", border: "rgba(154, 148, 136, 0.3)", text: TEXT_MUTE },
+  unknown:       { bg: "rgba(154, 148, 136, 0.08)", border: "rgba(154, 148, 136, 0.3)", text: TEXT_MUTE },
+};
+
 // ============================================================
 // Root component
 // ============================================================
@@ -96,6 +118,10 @@ export default function BlogView() {
   const [error, setError]           = useState(null);
   const [selected, setSelected]     = useState(null);
   const [query, setQuery]           = useState("");
+  const [activeTags, setActiveTags] = useState(new Set());
+  const [lastRun, setLastRun]       = useState(null);
+  const [listIndex, setListIndex]   = useState(0);  // keyboard-nav cursor
+  const searchRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -125,20 +151,124 @@ export default function BlogView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Filter for list view
+  // Fetch latest agent run (runs in parallel, non-blocking)
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data, error } = await supabase
+          .from("agent_runs")
+          .select("status,started_at,finished_at,pmids_found,papers_used,error")
+          .eq("agent", "peptide-blog-agent")
+          .order("started_at", { ascending: false })
+          .limit(1);
+        if (error) throw error;
+        if (!cancelled && data && data.length > 0) setLastRun(data[0]);
+      } catch {
+        // agent_runs table may not exist yet — silently skip
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Compute unique tags across all posts
+  const allTags = useMemo(() => {
+    const counts = new Map();
+    for (const p of posts) {
+      for (const t of p.tags || []) {
+        counts.set(t, (counts.get(t) || 0) + 1);
+      }
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t);
+  }, [posts]);
+
+  // Filter for list view (query AND tags)
   const filtered = useMemo(() => {
-    if (!query.trim()) return posts;
-    const q = query.trim().toLowerCase();
-    return posts.filter((p) => {
-      const haystack = [
-        p.title,
-        p.excerpt,
-        (p.tags || []).join(" "),
-        (p.sources || []).join(" "),
-      ].join(" ").toLowerCase();
-      return haystack.includes(q);
+    let out = posts;
+    if (activeTags.size > 0) {
+      out = out.filter((p) => (p.tags || []).some((t) => activeTags.has(t)));
+    }
+    if (query.trim()) {
+      const q = query.trim().toLowerCase();
+      out = out.filter((p) => {
+        const haystack = [
+          p.title,
+          p.excerpt,
+          (p.tags || []).join(" "),
+          (p.sources || []).join(" "),
+        ].join(" ").toLowerCase();
+        return haystack.includes(q);
+      });
+    }
+    return out;
+  }, [posts, query, activeTags]);
+
+  // Reset list cursor when filter changes
+  useEffect(() => { setListIndex(0); }, [query, activeTags]);
+
+  // Keyboard shortcuts (list view only)
+  useEffect(() => {
+    if (selected) return;
+    const onKey = (e) => {
+      // Don't hijack while typing in the search field
+      const target = e.target;
+      const isTyping = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA");
+
+      if (e.key === "/" && !isTyping) {
+        e.preventDefault();
+        searchRef.current?.focus();
+        return;
+      }
+      if (isTyping) return;
+
+      if (e.key === "j" || e.key === "ArrowDown") {
+        e.preventDefault();
+        setListIndex((i) => Math.min(filtered.length - 1, i + 1));
+      } else if (e.key === "k" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setListIndex((i) => Math.max(0, i - 1));
+      } else if (e.key === "Enter") {
+        if (filtered[listIndex]) {
+          e.preventDefault();
+          setSelected(filtered[listIndex]);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [filtered, listIndex, selected]);
+
+  // Escape to close detail view
+  useEffect(() => {
+    if (!selected) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSelected(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selected]);
+
+  const toggleTag = (tag) => {
+    setActiveTags((prev) => {
+      const next = new Set(prev);
+      if (next.has(tag)) next.delete(tag);
+      else next.add(tag);
+      return next;
     });
-  }, [posts, query]);
+  };
+
+  // Prev/next relative to `selected` in the full posts list (not filtered)
+  const postNeighbors = useMemo(() => {
+    if (!selected) return { prev: null, next: null };
+    const idx = posts.findIndex((p) => p.id === selected.id);
+    return {
+      prev: idx > 0 ? posts[idx - 1] : null,
+      next: idx >= 0 && idx < posts.length - 1 ? posts[idx + 1] : null,
+    };
+  }, [posts, selected]);
 
   if (loading) {
     return (
@@ -162,14 +292,22 @@ export default function BlogView() {
   }
 
   if (selected) {
-    return <PostDetail post={selected} onBack={() => setSelected(null)} />;
+    return (
+      <PostDetail
+        post={selected}
+        prev={postNeighbors.prev}
+        next={postNeighbors.next}
+        onBack={() => setSelected(null)}
+        onSelect={(p) => setSelected(p)}
+      />
+    );
   }
 
   return (
     <div>
       <div style={{
         display: "flex", alignItems: "center", justifyContent: "space-between",
-        marginBottom: 16,
+        marginBottom: 14, gap: 12, flexWrap: "wrap",
       }}>
         <div style={{
           fontSize: 10, color: GOLD_DIM, letterSpacing: 3, textTransform: "uppercase",
@@ -183,15 +321,69 @@ export default function BlogView() {
         )}
       </div>
 
-      <div style={{ marginBottom: 18 }}>
+      {lastRun && <AgentRunPill run={lastRun} />}
+
+      <div style={{ marginBottom: 12 }}>
         <input
+          ref={searchRef}
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search posts by title, tag, or PMID…"
+          placeholder="Search posts by title, tag, or PMID…  (press /)"
           style={INPUT_STYLE}
         />
       </div>
+
+      {allTags.length > 0 && (
+        <div style={{
+          display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 18,
+        }}>
+          {allTags.map((t) => {
+            const active = activeTags.has(t);
+            return (
+              <button
+                key={t}
+                onClick={() => toggleTag(t)}
+                style={{
+                  fontFamily: MONO,
+                  fontSize: 9,
+                  letterSpacing: 1.5,
+                  textTransform: "uppercase",
+                  padding: "5px 10px",
+                  borderRadius: 3,
+                  cursor: "pointer",
+                  transition: "all 0.15s",
+                  background: active ? "rgba(200,168,118,0.18)" : "rgba(255,255,255,0.02)",
+                  color: active ? GOLD : GOLD_DIM,
+                  border: `0.5px solid ${active ? GOLD : GOLD_SOFT}`,
+                  boxShadow: active ? "0 0 10px rgba(200,168,118,0.2)" : "none",
+                }}
+              >
+                {t}
+              </button>
+            );
+          })}
+          {activeTags.size > 0 && (
+            <button
+              onClick={() => setActiveTags(new Set())}
+              style={{
+                fontFamily: MONO,
+                fontSize: 9,
+                letterSpacing: 1.5,
+                textTransform: "uppercase",
+                padding: "5px 10px",
+                borderRadius: 3,
+                cursor: "pointer",
+                background: "transparent",
+                color: TEXT_MUTE,
+                border: "0.5px dashed rgba(154,148,136,0.3)",
+              }}
+            >
+              clear
+            </button>
+          )}
+        </div>
+      )}
 
       {error && posts.length > 0 && (
         <div style={{
@@ -217,10 +409,74 @@ export default function BlogView() {
       )}
 
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        {filtered.map((p) => (
-          <PostCard key={p.id} post={p} onOpen={() => setSelected(p)} />
+        {filtered.map((p, i) => (
+          <PostCard
+            key={p.id}
+            post={p}
+            onOpen={() => setSelected(p)}
+            highlighted={i === listIndex}
+          />
         ))}
       </div>
+
+      {filtered.length > 3 && (
+        <div style={{
+          marginTop: 22, fontSize: 8, color: TEXT_MUTE, letterSpacing: 1.5,
+          fontFamily: MONO, textAlign: "center",
+        }}>
+          TIP: J/K TO NAVIGATE · ENTER TO OPEN · / TO SEARCH · ESC TO CLOSE
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================
+// Agent run status pill
+// ============================================================
+function AgentRunPill({ run }) {
+  const colors = STATUS_COLORS[run.status] || STATUS_COLORS.unknown;
+  const when = relativeTime(run.finished_at || run.started_at);
+  const summary = run.status === "success"
+    ? `${run.papers_used || 0} papers drafted`
+    : run.status === "error"
+    ? (run.error || "unknown error")
+    : run.status === "skipped_empty"
+    ? "no new papers"
+    : run.status;
+
+  return (
+    <div style={{
+      display: "inline-flex",
+      alignItems: "center",
+      gap: 10,
+      padding: "8px 12px",
+      marginBottom: 14,
+      background: colors.bg,
+      border: `0.5px solid ${colors.border}`,
+      borderRadius: 4,
+      fontFamily: MONO,
+      fontSize: 9,
+      letterSpacing: 1,
+      color: colors.text,
+    }}>
+      <span style={{
+        display: "inline-block",
+        width: 6,
+        height: 6,
+        borderRadius: "50%",
+        background: colors.text,
+        boxShadow: `0 0 8px ${colors.text}`,
+      }} />
+      <span style={{ letterSpacing: 2, textTransform: "uppercase" }}>AGENT</span>
+      <span style={{ color: TEXT_MUTE }}>·</span>
+      <span>{run.status.toUpperCase()}</span>
+      <span style={{ color: TEXT_MUTE }}>·</span>
+      <span>{when}</span>
+      <span style={{ color: TEXT_MUTE }}>·</span>
+      <span style={{ textTransform: "none", color: colors.text, letterSpacing: 0.5 }}>
+        {summary}
+      </span>
     </div>
   );
 }
@@ -228,10 +484,20 @@ export default function BlogView() {
 // ============================================================
 // List card
 // ============================================================
-function PostCard({ post, onOpen }) {
+function PostCard({ post, onOpen, highlighted = false }) {
   const minutes = readingMinutes(post.content);
+  const ref = useRef(null);
+
+  // When keyboard cursor lands on this card, scroll it into view
+  useEffect(() => {
+    if (highlighted && ref.current) {
+      ref.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [highlighted]);
+
   return (
     <button
+      ref={ref}
       onClick={onOpen}
       style={{
         ...PANEL,
@@ -241,6 +507,11 @@ function PostCard({ post, onOpen }) {
         color: TEXT,
         fontFamily: MONO,
         width: "100%",
+        borderColor: highlighted ? GOLD : "rgba(200, 168, 118, 0.28)",
+        boxShadow: highlighted
+          ? "0 4px 14px rgba(0,0,0,0.5), 0 0 0 1px rgba(200,168,118,0.4), inset 0 0.5px 0 rgba(255,255,255,0.08)"
+          : "0 4px 14px rgba(0,0,0,0.5), inset 0 0.5px 0 rgba(255,255,255,0.08)",
+        transition: "box-shadow 0.15s, border-color 0.15s",
       }}
     >
       <div style={{
@@ -283,7 +554,7 @@ function PostCard({ post, onOpen }) {
 // ============================================================
 // Post detail
 // ============================================================
-function PostDetail({ post, onBack }) {
+function PostDetail({ post, prev, next, onBack, onSelect }) {
   const scrollRef = useRef(null);
   const [progress, setProgress] = useState(0);
   const [showTop, setShowTop] = useState(false);
@@ -470,6 +741,23 @@ function PostDetail({ post, onBack }) {
         </ReactMarkdown>
       </div>
 
+      {/* Prev/next navigation */}
+      {(prev || next) && (
+        <div style={{
+          display: "flex",
+          gap: 12,
+          marginTop: 28,
+          flexWrap: "wrap",
+        }}>
+          {prev ? (
+            <NeighborLink label="← NEWER" post={prev} onSelect={onSelect} />
+          ) : <div style={{ flex: 1 }} />}
+          {next ? (
+            <NeighborLink label="OLDER →" post={next} onSelect={onSelect} align="right" />
+          ) : <div style={{ flex: 1 }} />}
+        </div>
+      )}
+
       {/* Back-to-top floater */}
       <button
         onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
@@ -499,5 +787,42 @@ function PostDetail({ post, onBack }) {
         ↑
       </button>
     </div>
+  );
+}
+
+// ============================================================
+// Neighbor link (prev/next at bottom of post)
+// ============================================================
+function NeighborLink({ label, post, onSelect, align = "left" }) {
+  return (
+    <button
+      onClick={() => onSelect(post)}
+      style={{
+        ...PANEL,
+        flex: 1,
+        minWidth: 0,
+        padding: "14px 16px",
+        textAlign: align,
+        cursor: "pointer",
+        fontFamily: MONO,
+        color: TEXT,
+        transition: "border-color 0.15s",
+      }}
+      onMouseEnter={(e) => { e.currentTarget.style.borderColor = GOLD; }}
+      onMouseLeave={(e) => { e.currentTarget.style.borderColor = GOLD_SOFT; }}
+    >
+      <div style={{
+        fontSize: 8, color: GOLD_DIM, letterSpacing: 2, marginBottom: 4,
+      }}>{label}</div>
+      <div style={{
+        fontSize: 12, color: GOLD, fontWeight: 700,
+        lineHeight: 1.3,
+        whiteSpace: "nowrap",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+      }}>
+        {post.title}
+      </div>
+    </button>
   );
 }

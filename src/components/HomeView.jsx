@@ -15,6 +15,7 @@ import {
   getAiSuggestions,
   DAY_LABELS,
 } from "../lib/protocol";
+import { supabase } from "../lib/supabase";
 
 const MONO = "'DM Mono', 'Courier New', monospace";
 
@@ -69,6 +70,33 @@ export default function HomeView({ onQuickLog, onNavigate }) {
   const [protocol, setProtocol] = useState(null);
   const [now, setNow] = useState(new Date());
   const [recentSymptoms, setRecentSymptoms] = useState([]);
+  const [latestPost, setLatestPost] = useState(null);
+
+  // Fetch the most recent blog post for the teaser card.
+  // Reads from the localStorage cache first so it renders instantly,
+  // then refreshes in the background from Supabase.
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("stack_tracker_blog_posts_cache_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.posts?.[0]) setLatestPost(parsed.posts[0]);
+      }
+    } catch { /* empty */ }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data, error } = await supabase
+          .from("blog_posts")
+          .select("id,title,excerpt,published_at,sources")
+          .order("published_at", { ascending: false })
+          .limit(1);
+        if (!error && !cancelled && data && data[0]) setLatestPost(data[0]);
+      } catch { /* empty */ }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     // Load or seed example protocol
@@ -375,6 +403,52 @@ export default function HomeView({ onQuickLog, onNavigate }) {
           })}
         </div>
       </div>
+
+      {/* ========== LATEST FROM THE BLOG ========== */}
+      {latestPost && (
+        <button
+          onClick={() => onNavigate?.("blog")}
+          style={{
+            ...PANEL,
+            padding: "16px 18px",
+            marginBottom: 14,
+            textAlign: "left",
+            cursor: "pointer",
+            fontFamily: MONO,
+            color: "#E8E0D0",
+            width: "100%",
+          }}
+        >
+          <div style={{
+            fontSize: 8, color: "#B0A896", letterSpacing: 2, marginBottom: 6,
+            textTransform: "uppercase",
+          }}>
+            LATEST FROM THE BLOG{latestPost.sources?.length ? ` · ${latestPost.sources.length} SOURCES` : ""}
+          </div>
+          <div style={{
+            fontSize: 14, color: "#C8A876", fontWeight: 700,
+            lineHeight: 1.3, marginBottom: 6,
+          }}>
+            {latestPost.title}
+          </div>
+          {latestPost.excerpt && (
+            <div style={{
+              fontSize: 11, color: "#C0B8A8", lineHeight: 1.5,
+              display: "-webkit-box",
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: "vertical",
+              overflow: "hidden",
+            }}>
+              {latestPost.excerpt}
+            </div>
+          )}
+          <div style={{
+            fontSize: 8, color: "#C8A876", letterSpacing: 2, marginTop: 8,
+          }}>
+            READ IN BLOG →
+          </div>
+        </button>
+      )}
 
       {/* ========== EDIT STACK BUTTON ========== */}
       <button onClick={() => onNavigate?.("stack")} style={{
