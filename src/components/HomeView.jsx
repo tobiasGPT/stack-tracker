@@ -71,16 +71,31 @@ export default function HomeView({ onQuickLog, onNavigate }) {
   const [now, setNow] = useState(new Date());
   const [recentSymptoms, setRecentSymptoms] = useState([]);
   const [latestPost, setLatestPost] = useState(null);
+  const [recentlyRead, setRecentlyRead] = useState([]);
 
   // Fetch the most recent blog post for the teaser card.
   // Reads from the localStorage cache first so it renders instantly,
   // then refreshes in the background from Supabase.
   useEffect(() => {
+    let cachedPosts = [];
     try {
       const raw = localStorage.getItem("stack_tracker_blog_posts_cache_v1");
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed?.posts?.[0]) setLatestPost(parsed.posts[0]);
+        if (Array.isArray(parsed?.posts)) {
+          cachedPosts = parsed.posts;
+          if (parsed.posts[0]) setLatestPost(parsed.posts[0]);
+        }
+      }
+    } catch { /* empty */ }
+
+    // Reading history: last 3 read posts, cross-referenced with the cached list
+    try {
+      const readRaw = localStorage.getItem("stack_tracker_blog_read_v1");
+      if (readRaw) {
+        const readIds = new Set(JSON.parse(readRaw) || []);
+        const recent = cachedPosts.filter((p) => readIds.has(p.id)).slice(0, 3);
+        setRecentlyRead(recent);
       }
     } catch { /* empty */ }
 
@@ -448,6 +463,50 @@ export default function HomeView({ onQuickLog, onNavigate }) {
             READ IN BLOG →
           </div>
         </button>
+      )}
+
+      {/* ========== RECENTLY READ ========== */}
+      {recentlyRead.length > 0 && (
+        <div style={{
+          marginBottom: 14,
+          fontFamily: MONO,
+        }}>
+          <Label>Recently Read</Label>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {recentlyRead.map((p) => (
+              <button
+                key={p.id}
+                onClick={() => onNavigate?.("blog")}
+                style={{
+                  ...PANEL,
+                  borderRadius: 8,
+                  padding: "10px 14px",
+                  textAlign: "left",
+                  cursor: "pointer",
+                  color: "#E8E0D0",
+                  fontFamily: MONO,
+                  width: "100%",
+                  opacity: 0.85,
+                }}
+              >
+                <div style={{
+                  fontSize: 8, color: "#B0A896", letterSpacing: 1.5,
+                  textTransform: "uppercase", marginBottom: 3,
+                }}>
+                  {new Date(p.published_at).toLocaleDateString("en-GB", { day: "numeric", month: "short" }).toUpperCase()}
+                </div>
+                <div style={{
+                  fontSize: 11, color: "#C8A876", fontWeight: 600,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}>
+                  {p.title}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
       )}
 
       {/* ========== EDIT STACK BUTTON ========== */}

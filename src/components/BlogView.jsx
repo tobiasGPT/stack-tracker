@@ -449,7 +449,8 @@ export default function BlogView() {
           p.excerpt,
           (p.tags || []).join(" "),
           (p.sources || []).join(" "),
-        ].join(" ").toLowerCase();
+          p.content,  // full-text search (Task 77)
+        ].filter(Boolean).join(" ").toLowerCase();
         return haystack.includes(q);
       });
     }
@@ -728,9 +729,37 @@ export default function BlogView() {
 
       {filtered.length === 0 && posts.length > 0 && (
         <div style={{
-          color: GOLD_DIM, fontSize: 10, letterSpacing: 3,
+          color: GOLD_DIM, fontSize: 10, letterSpacing: 2,
           fontFamily: MONO, padding: 40, textAlign: "center",
-        }}>NO MATCHES</div>
+          ...PANEL,
+          marginTop: 6,
+        }}>
+          <div style={{ marginBottom: 10, textTransform: "uppercase" }}>
+            No matches for the current filter
+          </div>
+          <div style={{ fontSize: 9, color: TEXT_MUTE, marginBottom: 16 }}>
+            {query && `"${query}"`}
+            {query && activeTags.size > 0 && " · "}
+            {activeTags.size > 0 && `tags: ${[...activeTags].join(", ")}`}
+            {showBookmarked && " · bookmarks only"}
+          </div>
+          <button
+            onClick={() => {
+              setQuery("");
+              setActiveTags(new Set());
+              setShowBookmarked(false);
+            }}
+            style={{
+              background: "rgba(200,168,118,0.08)",
+              border: `0.5px solid ${GOLD}`,
+              color: GOLD,
+              fontSize: 9, letterSpacing: 2, fontFamily: MONO, cursor: "pointer",
+              padding: "8px 16px", borderRadius: 4, textTransform: "uppercase",
+            }}
+          >
+            ↻ CLEAR FILTERS
+          </button>
+        </div>
       )}
 
       {posts.length === 0 && (
