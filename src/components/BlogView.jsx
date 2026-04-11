@@ -182,6 +182,7 @@ export default function BlogView() {
   const [readIds, setReadIds]           = useState(() => loadIdSet(READ_KEY));
   const [bookmarkIds, setBookmarkIds]   = useState(() => loadIdSet(BOOKMARK_KEY));
   const [showBookmarked, setShowBookmarked] = useState(false);
+  const [paletteOpen, setPaletteOpen]   = useState(false);
   const searchRef = useRef(null);
   const savedScrollY = useRef(0);
 
@@ -231,6 +232,18 @@ export default function BlogView() {
       window.removeEventListener("online", on);
       window.removeEventListener("offline", off);
     };
+  }, []);
+
+  // Cmd+K / Ctrl+K opens the command palette globally (Task 68)
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
+        e.preventDefault();
+        setPaletteOpen((o) => !o);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   useEffect(() => {
@@ -464,15 +477,26 @@ export default function BlogView() {
     );
   }
 
+  const palette = paletteOpen && (
+    <CommandPalette
+      posts={posts}
+      onSelect={(p) => { setSelected(p); setPaletteOpen(false); }}
+      onClose={() => setPaletteOpen(false)}
+    />
+  );
+
   if (selected) {
     return (
-      <PostDetail
-        post={selected}
-        prev={postNeighbors.prev}
-        next={postNeighbors.next}
-        onBack={() => setSelected(null)}
-        onSelect={(p) => setSelected(p)}
-      />
+      <>
+        <PostDetail
+          post={selected}
+          prev={postNeighbors.prev}
+          next={postNeighbors.next}
+          onBack={() => setSelected(null)}
+          onSelect={(p) => setSelected(p)}
+        />
+        {palette}
+      </>
     );
   }
 
@@ -654,6 +678,163 @@ export default function BlogView() {
           feedUrl="https://lgjtjsdelqafseakofxo.supabase.co/storage/v1/object/public/feeds/peptide-blog.xml"
         />
       )}
+
+      {palette}
+    </div>
+  );
+}
+
+// ============================================================
+// Command palette (Task 68) — cmd+k quick jump
+// ============================================================
+function CommandPalette({ posts, onSelect, onClose }) {
+  const [q, setQ] = useState("");
+  const [idx, setIdx] = useState(0);
+  const inputRef = useRef(null);
+
+  useEffect(() => { inputRef.current?.focus(); }, []);
+
+  const results = useMemo(() => {
+    const query = q.trim().toLowerCase();
+    if (!query) return posts.slice(0, 20);
+    return posts
+      .filter((p) => {
+        const hay = [
+          p.title,
+          p.excerpt,
+          (p.tags || []).join(" "),
+          (p.sources || []).join(" "),
+        ].join(" ").toLowerCase();
+        return hay.includes(query);
+      })
+      .slice(0, 20);
+  }, [posts, q]);
+
+  useEffect(() => { setIdx(0); }, [q]);
+
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
+    } else if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
+      e.preventDefault();
+      setIdx((i) => Math.min(results.length - 1, i + 1));
+    } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) {
+      e.preventDefault();
+      setIdx((i) => Math.max(0, i - 1));
+    } else if (e.key === "Enter") {
+      if (results[idx]) {
+        e.preventDefault();
+        onSelect(results[idx]);
+      }
+    }
+  };
+
+  return (
+    <div
+      onClick={onClose}
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(0,0,0,0.6)",
+        backdropFilter: "blur(6px)",
+        WebkitBackdropFilter: "blur(6px)",
+        zIndex: 200,
+        display: "flex",
+        alignItems: "flex-start",
+        justifyContent: "center",
+        paddingTop: "12vh",
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          ...PANEL,
+          width: "min(520px, 92vw)",
+          maxHeight: "70vh",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}
+      >
+        <input
+          ref={inputRef}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={onKey}
+          placeholder="Jump to post…"
+          style={{
+            background: "transparent",
+            border: "none",
+            borderBottom: `0.5px solid ${GOLD_SOFT}`,
+            color: TEXT,
+            padding: "14px 18px",
+            fontSize: 14,
+            fontFamily: MONO,
+            outline: "none",
+          }}
+        />
+        <div style={{
+          flex: 1, overflowY: "auto", padding: 8,
+        }}>
+          {results.length === 0 && (
+            <div style={{
+              padding: 20, color: GOLD_DIM, fontSize: 10, letterSpacing: 2,
+              fontFamily: MONO, textAlign: "center",
+            }}>
+              NO MATCHES
+            </div>
+          )}
+          {results.map((p, i) => (
+            <button
+              key={p.id}
+              onClick={() => onSelect(p)}
+              onMouseEnter={() => setIdx(i)}
+              style={{
+                display: "block",
+                width: "100%",
+                textAlign: "left",
+                padding: "10px 12px",
+                background: i === idx ? "rgba(200,168,118,0.1)" : "transparent",
+                border: "none",
+                borderRadius: 4,
+                color: TEXT,
+                fontFamily: MONO,
+                fontSize: 12,
+                cursor: "pointer",
+                transition: "background 0.1s",
+              }}
+            >
+              <div style={{
+                fontSize: 8, color: GOLD_DIM, letterSpacing: 1.5,
+                marginBottom: 2, textTransform: "uppercase",
+              }}>
+                {new Date(p.published_at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
+              </div>
+              <div style={{
+                color: i === idx ? GOLD : TEXT,
+                fontWeight: i === idx ? 700 : 500,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}>
+                {p.title}
+              </div>
+            </button>
+          ))}
+        </div>
+        <div style={{
+          borderTop: `0.5px solid ${GOLD_SOFT}`,
+          padding: "8px 14px",
+          fontSize: 8, letterSpacing: 1.5, color: TEXT_MUTE,
+          fontFamily: MONO, textTransform: "uppercase",
+          display: "flex", gap: 12,
+        }}>
+          <span>↑↓ NAVIGATE</span>
+          <span>↵ OPEN</span>
+          <span>ESC CLOSE</span>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1139,7 +1320,22 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
   const [progress, setProgress] = useState(0);
   const [showTop, setShowTop] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
   const narrow = useIsNarrow();
+
+  // F key toggles focus mode (when not typing in an input)
+  useEffect(() => {
+    const onKey = (e) => {
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+      if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        setFocusMode((f) => !f);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // Extract h2 headings from the post body for an in-post table of contents
   const headings = useMemo(() => {
@@ -1262,6 +1458,8 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
             background: "none", border: "none", color: GOLD_DIM,
             fontSize: 10, letterSpacing: 2, fontFamily: MONO, cursor: "pointer",
             padding: 0,
+            opacity: focusMode ? 0.3 : 1,
+            transition: "opacity 0.2s",
           }}
         >
           ← BACK TO POSTS
@@ -1324,7 +1522,7 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
       </h1>
 
       {/* In-post table of contents (Task 61) */}
-      {headings.length >= 3 && (
+      {headings.length >= 3 && !focusMode && (
         <div style={{
           ...PANEL,
           padding: "14px 18px",
@@ -1364,8 +1562,8 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
         </div>
       )}
 
-      {/* Source pills — clickable PMIDs */}
-      {post.sources?.length > 0 && (
+      {/* Source pills — clickable PMIDs (hidden in focus mode) */}
+      {post.sources?.length > 0 && !focusMode && (
         <div style={{ marginBottom: 22 }}>
           <div style={{
             fontSize: 8, color: TEXT_MUTE, letterSpacing: 2, marginBottom: 8,
@@ -1496,7 +1694,7 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
       </div>
 
       {/* Prev/next navigation — stack vertically on narrow screens */}
-      {(prev || next) && (
+      {(prev || next) && !focusMode && (
         <div style={{
           display: "flex",
           gap: 12,
@@ -1510,6 +1708,16 @@ function PostDetail({ post, prev, next, onBack, onSelect }) {
           {next ? (
             <NeighborLink label="OLDER →" post={next} onSelect={onSelect} align="right" />
           ) : <div style={{ flex: 1 }} />}
+        </div>
+      )}
+
+      {focusMode && (
+        <div style={{
+          position: "fixed", top: 12, right: 16,
+          fontSize: 8, color: GOLD_DIM, letterSpacing: 2, fontFamily: MONO,
+          textTransform: "uppercase", zIndex: 50, pointerEvents: "none",
+        }}>
+          FOCUS MODE · PRESS F TO EXIT
         </div>
       )}
 
