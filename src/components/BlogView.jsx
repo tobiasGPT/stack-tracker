@@ -45,6 +45,7 @@ const CACHE_TTL_MS = 1000 * 60 * 60 * 24 * 30; // keep 30 days
 // ---- Bookmarks + read state (per-user, local only) ----
 const READ_KEY      = "stack_tracker_blog_read_v1";
 const BOOKMARK_KEY  = "stack_tracker_blog_bookmarks_v1";
+const LAST_SEEN_KEY = "stack_tracker_blog_last_seen_v1";
 
 function loadIdSet(key) {
   try {
@@ -269,8 +270,30 @@ export default function BlogView() {
   const [showBookmarked, setShowBookmarked] = useState(false);
   const [paletteOpen, setPaletteOpen]   = useState(false);
   const [toasts, pushToast] = useToasts();
+  const [lastSeenAt, setLastSeenAt] = useState(() => {
+    try {
+      const v = localStorage.getItem(LAST_SEEN_KEY);
+      return v ? parseInt(v, 10) : 0;
+    } catch {
+      return 0;
+    }
+  });
   const searchRef = useRef(null);
   const savedScrollY = useRef(0);
+
+  // Count posts newer than the last recorded visit
+  const newSinceLastVisit = useMemo(() => {
+    if (!lastSeenAt) return 0;
+    return posts.filter((p) => new Date(p.published_at).getTime() > lastSeenAt).length;
+  }, [posts, lastSeenAt]);
+
+  // Mark all current as "seen" — called on demand
+  const markAllSeen = () => {
+    const now = Date.now();
+    try { localStorage.setItem(LAST_SEEN_KEY, String(now)); } catch { /* empty */ }
+    setLastSeenAt(now);
+    pushToast("marked all as seen");
+  };
 
   // Mark post as read when opened
   useEffect(() => {
@@ -615,6 +638,37 @@ export default function BlogView() {
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
         {lastRun && <AgentRunPill run={lastRun} />}
         {!online && <OfflinePill />}
+        {newSinceLastVisit > 0 && (
+          <button
+            onClick={markAllSeen}
+            title="Click to mark all as seen"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "8px 12px",
+              marginBottom: 14,
+              background: "rgba(200, 168, 118, 0.12)",
+              border: "0.5px solid rgba(200, 168, 118, 0.5)",
+              borderRadius: 4,
+              fontFamily: MONO,
+              fontSize: 9,
+              letterSpacing: 1.5,
+              color: GOLD,
+              textTransform: "uppercase",
+              cursor: "pointer",
+              boxShadow: "0 0 12px rgba(200, 168, 118, 0.2)",
+            }}
+          >
+            <span style={{
+              display: "inline-block",
+              width: 6, height: 6, borderRadius: "50%",
+              background: GOLD,
+              boxShadow: `0 0 8px ${GOLD}`,
+            }} />
+            {newSinceLastVisit} NEW SINCE LAST VISIT
+          </button>
+        )}
       </div>
 
       <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>

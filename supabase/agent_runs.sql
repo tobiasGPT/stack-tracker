@@ -9,16 +9,18 @@
 -- only service_role can write.
 
 create table if not exists agent_runs (
-  id            uuid primary key default gen_random_uuid(),
-  agent         text not null,                    -- e.g. 'peptide-blog-agent'
-  started_at    timestamptz not null,
-  finished_at   timestamptz,
-  status        text not null,                    -- 'running' | 'success' | 'error' | 'skipped_empty'
-  pmids_found   int  not null default 0,
-  papers_used   int  not null default 0,
-  post_id       uuid,                              -- FK-ish to blog_posts.id (no hard FK on purpose — keep logs even if post is deleted)
-  error         text,
-  created_at    timestamptz not null default now()
+  id             uuid primary key default gen_random_uuid(),
+  agent          text not null,                    -- e.g. 'peptide-blog-agent'
+  started_at     timestamptz not null,
+  finished_at    timestamptz,
+  status         text not null,                    -- 'running' | 'success' | 'error' | 'skipped_empty'
+  pmids_found    int  not null default 0,
+  papers_used    int  not null default 0,
+  input_tokens   int,                                -- Claude API input tokens (cost tracking)
+  output_tokens  int,                                -- Claude API output tokens
+  post_id        uuid,                               -- FK-ish to blog_posts.id (no hard FK on purpose — keep logs even if post is deleted)
+  error          text,
+  created_at     timestamptz not null default now()
 );
 
 create index if not exists agent_runs_started_idx on agent_runs(agent, started_at desc);
