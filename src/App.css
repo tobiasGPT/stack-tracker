@@ -1,0 +1,44 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&display=swap');
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  background: #0A0A0A;
+  -webkit-font-smoothing: antialiased;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.4);
+}
+
+input[type="range"] {
+  -webkit-appearance: none;
+  height: 3px;
+  background: rgba(255,255,255,0.08);
+  border-radius: 2px;
+  outline: none;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #C8A876;
+  cursor: pointer;
+  box-shadow: 0 0 8px rgba(200,168,118,0.5);
+}
+
+input:focus, textarea:focus {
+  border-color: rgba(200,168,118,0.4) !important;
+  box-shadow: 0 0 0 2px rgba(200,168,118,0.06) !important;
+  outline: none;
+}
+
+::selection {
+  background: rgba(200,168,118,0.2);
+}
+
+::-webkit-scrollbar { width: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(200,168,118,0.2); border-radius: 2px; }
