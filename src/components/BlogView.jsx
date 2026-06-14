@@ -289,7 +289,7 @@ function AskBox({ onOpenSlug }) {
   const [result, setResult]     = useState(null);  // { answer, sources }
   const [askError, setAskError] = useState(null);
 
-  const canAsk = question.trim().length >= 3 && !asking;
+  const canAsk = question.trim().length >= 3 && question.trim().length <= 1000 && !asking;
 
   const submit = async () => {
     if (!canAsk) return;
@@ -312,6 +312,11 @@ function AskBox({ onOpenSlug }) {
         } catch { /* non-JSON body */ }
         if (status === 429) {
           msg = "That's a lot of questions fast — give it a few seconds and try again.";
+        } else if (status === undefined) {
+          // No HTTP status => network/relay failure (error.context isn't a Response).
+          msg = navigator.onLine
+            ? "Couldn't reach the research service — try again in a moment."
+            : "You appear to be offline — reconnect and try again.";
         }
         throw new Error(msg);
       }
@@ -330,7 +335,12 @@ function AskBox({ onOpenSlug }) {
     }
   };
 
-  const isEmptyResult = result && (result.answer === ASK_EMPTY || !result.sources?.length);
+  const answerText = (result?.answer || "").trim();
+  const hasSources = (result?.sources?.length ?? 0) > 0;
+  const noMatch = (answerText === "" || answerText === ASK_EMPTY) && !hasSources;
+  // Empty answer but real sources => don't collapse into the canned "no research" line.
+  const bodyText = answerText
+    || (hasSources ? "I found related research but couldn't summarize it — see the sources below." : ASK_EMPTY);
 
   return (
     <div style={{
@@ -364,6 +374,7 @@ function AskBox({ onOpenSlug }) {
           onKeyDown={onKeyDown}
           placeholder="e.g. What does the research say about BPC-157 and tendon healing?"
           rows={2}
+          maxLength={1000}
           style={{ ...INPUT_STYLE, resize: "vertical", minHeight: 46, lineHeight: 1.5 }}
         />
         <button
@@ -421,14 +432,14 @@ function AskBox({ onOpenSlug }) {
             fontFamily: MONO, fontSize: 8, letterSpacing: 2, color: GOLD_DIM,
             textTransform: "uppercase", marginBottom: 8,
           }}>
-            {isEmptyResult ? "No match" : "Answer"}
+            {noMatch ? "No match" : "Answer"}
           </div>
           <div style={{ fontSize: narrow ? 12 : 13, color: TEXT_SOFT }}>
             <Suspense fallback={
               <div style={{ color: GOLD_DIM, fontFamily: MONO, fontSize: 10 }}>…</div>
             }>
               <ReactMarkdown components={ASK_MD_COMPONENTS}>
-                {result.answer || ASK_EMPTY}
+                {bodyText}
               </ReactMarkdown>
             </Suspense>
           </div>
@@ -518,11 +529,19 @@ export default function BlogView() {
     pushToast("marked all as seen");
   };
 
-  // Open a post by slug (used by the Ask box "Sources" links). All posts are
-  // already loaded into `posts`, so this is a local lookup.
-  const openSlug = (slug) => {
+  // Open a post by slug (used by the Ask box "Sources" links). `ask` cites from
+  // the full corpus, which can exceed the loaded list (or precede a cache
+  // refresh), so on a local miss fetch the single post by slug on demand.
+  const openSlug = async (slug) => {
     const found = posts.find((p) => p.slug === slug);
-    if (found) setSelected(found);
+    if (found) { setSelected(found); return; }
+    const { data, error } = await supabase
+      .from("blog_posts")
+      .select("id,slug,title,excerpt,tags,sources,content,published_at")
+      .eq("slug", slug)
+      .maybeSingle();
+    if (!error && data) setSelected(data);
+    else pushToast("couldn't open that post");
   };
 
   // Mark post as read when opened
