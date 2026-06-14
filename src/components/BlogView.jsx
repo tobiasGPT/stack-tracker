@@ -250,6 +250,229 @@ const STATUS_COLORS = {
 // ============================================================
 // Root component
 // ============================================================
+// ---- Ask box: RAG Q&A over the published research (calls the `ask` edge fn) ----
+// Compact markdown renderer for the grounded answer (answers are short prose
+// with inline [1][2] citations — render those as plain text).
+const ASK_MD_COMPONENTS = {
+  h1: ({ children }) => <strong style={{ color: TEXT }}>{children}</strong>,
+  h2: ({ children }) => <strong style={{ color: TEXT }}>{children}</strong>,
+  h3: ({ children }) => <strong style={{ color: TEXT }}>{children}</strong>,
+  p: ({ children }) => (
+    <p style={{ margin: "0 0 12px", color: TEXT_SOFT, lineHeight: 1.7 }}>{children}</p>
+  ),
+  a: ({ children, href }) => (
+    <a href={href} target="_blank" rel="noreferrer" style={{
+      color: GOLD, textDecoration: "underline",
+      textDecorationColor: "rgba(200,168,118,0.45)", textUnderlineOffset: 2,
+    }}>{children}</a>
+  ),
+  strong: ({ children }) => <strong style={{ color: TEXT, fontWeight: 700 }}>{children}</strong>,
+  em: ({ children }) => <em style={{ color: GOLD, fontStyle: "italic" }}>{children}</em>,
+  ol: ({ children }) => <ol style={{ paddingLeft: 20, color: TEXT_SOFT, margin: "0 0 12px" }}>{children}</ol>,
+  ul: ({ children }) => <ul style={{ paddingLeft: 20, color: TEXT_SOFT, margin: "0 0 12px" }}>{children}</ul>,
+  li: ({ children }) => <li style={{ marginBottom: 6 }}>{children}</li>,
+  code: ({ children }) => (
+    <code style={{
+      background: "rgba(200,168,118,0.08)", border: "0.5px solid rgba(200,168,118,0.15)",
+      borderRadius: 3, padding: "1px 5px", fontSize: 12, color: GOLD,
+    }}>{children}</code>
+  ),
+};
+
+// The canned reply from the edge fn when nothing in the corpus matches.
+const ASK_EMPTY = "I don't have any published research covering that yet.";
+
+function AskBox({ onOpenSlug }) {
+  const narrow = useIsNarrow();
+  const [question, setQuestion] = useState("");
+  const [asking, setAsking]     = useState(false);
+  const [result, setResult]     = useState(null);  // { answer, sources }
+  const [askError, setAskError] = useState(null);
+
+  const canAsk = question.trim().length >= 3 && !asking;
+
+  const submit = async () => {
+    if (!canAsk) return;
+    const q = question.trim();
+    setAsking(true);
+    setAskError(null);
+    setResult(null);
+    try {
+      const { data, error } = await supabase.functions.invoke("ask", {
+        body: { question: q },
+      });
+      if (error) {
+        // supabase-js wraps non-2xx as FunctionsHttpError; pull the server's
+        // JSON {error} body and surface a friendly message for throttling.
+        let msg = error.message || "Something went wrong. Try again.";
+        const status = error.context?.status;
+        try {
+          const body = await error.context?.json?.();
+          if (body?.error) msg = body.error;
+        } catch { /* non-JSON body */ }
+        if (status === 429) {
+          msg = "That's a lot of questions fast — give it a few seconds and try again.";
+        }
+        throw new Error(msg);
+      }
+      setResult(data);
+    } catch (e) {
+      setAskError(e?.message || String(e));
+    } finally {
+      setAsking(false);
+    }
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      submit();
+    }
+  };
+
+  const isEmptyResult = result && (result.answer === ASK_EMPTY || !result.sources?.length);
+
+  return (
+    <div style={{
+      marginBottom: 18,
+      padding: narrow ? 14 : 16,
+      borderRadius: 8,
+      border: `0.5px solid ${GOLD_SOFT}`,
+      background: "linear-gradient(180deg, rgba(200,168,118,0.06), rgba(255,255,255,0.02))",
+      backdropFilter: "blur(24px) saturate(180%)",
+      WebkitBackdropFilter: "blur(24px) saturate(180%)",
+      boxShadow: "0 0 24px rgba(200,168,118,0.08)",
+    }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+        <span style={{
+          fontFamily: MONO, fontSize: 9, letterSpacing: 2.5, color: GOLD,
+          textTransform: "uppercase", fontWeight: 700,
+        }}>✦ Ask the research</span>
+        <span style={{
+          fontFamily: MONO, fontSize: 8, letterSpacing: 1.5, color: GOLD_DIM,
+          textTransform: "uppercase",
+        }}>grounded · cited</span>
+      </div>
+
+      <div style={{
+        display: "flex", gap: 8, alignItems: "stretch",
+        flexDirection: narrow ? "column" : "row",
+      }}>
+        <textarea
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder="e.g. What does the research say about BPC-157 and tendon healing?"
+          rows={2}
+          style={{ ...INPUT_STYLE, resize: "vertical", minHeight: 46, lineHeight: 1.5 }}
+        />
+        <button
+          onClick={submit}
+          disabled={!canAsk}
+          style={{
+            ...INPUT_STYLE,
+            width: narrow ? "100%" : 100,
+            cursor: canAsk ? "pointer" : "default",
+            color: canAsk ? GOLD : GOLD_DIM,
+            borderColor: GOLD_SOFT,
+            background: "rgba(200,168,118,0.10)",
+            fontWeight: 700,
+            letterSpacing: 2,
+            textTransform: "uppercase",
+            fontSize: 11,
+            opacity: canAsk ? 1 : 0.6,
+            whiteSpace: "nowrap",
+          }}
+        >
+          {asking ? "…" : "Ask"}
+        </button>
+      </div>
+
+      <div style={{
+        fontFamily: MONO, fontSize: 8, letterSpacing: 1, color: GOLD_DIM,
+        marginTop: 6, opacity: 0.85,
+      }}>
+        ⌘/Ctrl + Enter · answers only from published posts · research summary, not medical advice
+      </div>
+
+      {asking && (
+        <div style={{
+          marginTop: 14, fontFamily: MONO, fontSize: 10, letterSpacing: 2,
+          color: GOLD_DIM, textTransform: "uppercase",
+        }}>
+          Searching the research…
+        </div>
+      )}
+
+      {askError && !asking && (
+        <div style={{
+          marginTop: 14, padding: "10px 12px", borderRadius: 6,
+          border: "0.5px solid rgba(200,120,90,0.4)",
+          background: "rgba(200,120,90,0.08)",
+          fontFamily: MONO, fontSize: 11, color: "#D69A82", lineHeight: 1.5,
+        }}>
+          {askError}
+        </div>
+      )}
+
+      {result && !asking && (
+        <div style={{ marginTop: 16 }}>
+          <div style={{
+            fontFamily: MONO, fontSize: 8, letterSpacing: 2, color: GOLD_DIM,
+            textTransform: "uppercase", marginBottom: 8,
+          }}>
+            {isEmptyResult ? "No match" : "Answer"}
+          </div>
+          <div style={{ fontSize: narrow ? 12 : 13, color: TEXT_SOFT }}>
+            <Suspense fallback={
+              <div style={{ color: GOLD_DIM, fontFamily: MONO, fontSize: 10 }}>…</div>
+            }>
+              <ReactMarkdown components={ASK_MD_COMPONENTS}>
+                {result.answer || ASK_EMPTY}
+              </ReactMarkdown>
+            </Suspense>
+          </div>
+
+          {result.sources?.length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              <div style={{
+                fontFamily: MONO, fontSize: 8, letterSpacing: 2, color: GOLD_DIM,
+                textTransform: "uppercase", marginBottom: 8,
+              }}>
+                Sources
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {result.sources.map((s) => (
+                  <button
+                    key={s.slug}
+                    onClick={() => onOpenSlug?.(s.slug)}
+                    title="Open this post"
+                    style={{
+                      textAlign: "left",
+                      display: "flex", alignItems: "center", gap: 10,
+                      padding: "8px 10px", borderRadius: 6,
+                      border: "0.5px solid rgba(200,168,118,0.18)",
+                      background: "rgba(255,255,255,0.03)",
+                      cursor: "pointer", color: TEXT,
+                      fontFamily: MONO, fontSize: 11,
+                    }}
+                  >
+                    <span style={{ color: GOLD }}>→</span>
+                    <span style={{ flex: 1, minWidth: 0 }}>{s.title}</span>
+                    <span style={{ color: GOLD_DIM, fontSize: 9, letterSpacing: 1 }}>
+                      {Math.round((s.similarity ?? 0) * 100)}%
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function BlogView() {
   const cached = loadCache();
 
@@ -293,6 +516,13 @@ export default function BlogView() {
     try { localStorage.setItem(LAST_SEEN_KEY, String(now)); } catch { /* empty */ }
     setLastSeenAt(now);
     pushToast("marked all as seen");
+  };
+
+  // Open a post by slug (used by the Ask box "Sources" links). All posts are
+  // already loaded into `posts`, so this is a local lookup.
+  const openSlug = (slug) => {
+    const found = posts.find((p) => p.slug === slug);
+    if (found) setSelected(found);
   };
 
   // Mark post as read when opened
@@ -670,6 +900,8 @@ export default function BlogView() {
           </button>
         )}
       </div>
+
+      <AskBox onOpenSlug={openSlug} />
 
       <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
         <input
